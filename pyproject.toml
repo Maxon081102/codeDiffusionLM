@@ -1,0 +1,38 @@
+[project]
+name = "codeDiffusionLM"
+version = "0.1.0"
+description = "Учебный проект по обучению и инференсу диффузионной модели для локального code completion."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "Maxim Nikitin", email = "nikitinm117@gmail.com" },
+]
+dependencies = []
+
+[build-system]
+requires = ["hatchling>=1.17.0"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+]
+ignore = [
+    "D",  # Правила по docstring пока опускаем
+]
+
+[tool.ruff.format]
+indent-style = "space"
+quote-style = "double"
+docstring-code-format = true
+skip-magic-trailing-comma = false
+
