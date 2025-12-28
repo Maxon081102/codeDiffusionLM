@@ -1,0 +1,40 @@
+experiment:
+  name: llada-tiny-scratch
+  output_dir: outputs/llada_tiny
+  seed: 123
+
+model:
+  family: llada           # from-scratch LLaMA-style model
+  size: tiny              # uses LLADA_PRESETS unless overridden
+  tokenizer: Qwen/Qwen3-0.6B-Base
+  dtype: bfloat16
+  gradient_checkpointing: true
+  max_position_embeddings: 2048
+
+data:
+  dataset_path: ./data/processed/codeparrot_tokenized
+  cache_dir: ./data/cache
+  max_length: 1024
+  streaming: false
+  train_samples: 10000
+  val_samples: 1000
+  num_proc: 4
+
+training:
+  per_device_train_batch_size: 4
+  per_device_eval_batch_size: 4
+  gradient_accumulation_steps: 2
+  num_train_epochs: 1
+  max_steps: null
+  learning_rate: 0.0003
+  weight_decay: 0.05
+  warmup_steps: 100
+  logging_steps: 20
+  eval_steps: 100
+  save_steps: 100
+  save_total_limit: 2
+  fp16: false
+  bf16: true
+  gradient_checkpointing: true
+  ddp_find_unused_parameters: false
+

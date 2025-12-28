@@ -137,42 +137,38 @@ python src/data_loader.py
 
 ### Baseline модель: Qwen3 100M
 
-```bash
-# TODO: Будет добавлено на следующем этапе
-python src/train.py --model qwen3_100m --config configs/baseline_qwen3_100m.yaml
-```
+Доступен скрипт обучения с YAML-конфигами: `python src/train.py --config <config>`.
 
-**Параметры Qwen3 100M:**
-- **Размер:** ~100M параметров (кастомная конфигурация)
-- **Архитектура:** Qwen3 (уменьшенная версия 0.6B)
-- **Токенизатор:** [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base)
-- **Context length:** до 32,768 tokens
-- **Лицензия:** Apache 2.0
-- **Цель:** Компактный baseline для сравнения с QwenDiT
+- **LLaMA (pretrained):**
+  ```bash
+  python src/train.py --config configs/train_llama_1b.yaml
+  ```
+  Использует готовые веса, выбор размера и модели задаётся полями `model.family=llama`, `model.pretrained`, `model.size`.
 
-### Диффузионная модель: QwenDiT
+- **LLaDA (from scratch, LLaMA-style):**
+  ```bash
+  python src/train.py --config configs/train_llada_tiny.yaml
+  ```
+  Использует локальную реализацию из `src/llada/` с пресетами (`tiny/small/medium`) или кастомными параметрами через поля `model.hidden_size`, `model.num_hidden_layers` и т.д.
 
-```bash
-# TODO: Будет добавлено на следующем этапе
-python src/train.py --model qwendit --config configs/qwendit_v1.yaml
-```
+- **Серийный запуск LLaDA по размерам (tiny/small/medium):**
+  ```bash
+  bash scripts/train_llada_sizes.sh configs/train_llada_tiny.yaml tiny small medium
+  ```
+  Bash-скрипт генерирует конфиги под каждый размер и последовательно вызывает `src/train.py`. Если не указать размеры, по умолчанию запустит `tiny small medium`.
 
-**Параметры QwenDiT:**
-- **Backbone:** Qwen3 архитектура (~100M параметров)
-- **Layers:** DiT (Diffusion Transformer) layers вместо стандартных
-- **Токенизатор:** Qwen3-0.6B tokenizer (тот же, что и baseline)
-- **Преимущества:** Та же архитектура и размер
-- **Отличие:** DiT layers для diffusion-based generation
+### Оценки моделей через LLM-as-judge
+Пример агрегированных результатов LLM-as-judge (Qwen3-8B-Instruct) на 50 запросах:
+- Диффузия выигрывает: ~5%
+- Ничья: ~20%
+- Диффузия проигрывает: ~75%
 
-**Ожидаемые результаты:**
-- **Qwen3 100M baseline:** Pass@1 ~5-10%, Compilation Rate ~75-85%
-- **QwenDiT 100M:** Pass@1 ~5-10% (конкурентное с baseline)
-- **Время обучения:** 48-64 часа на RTX 4090 (компактнее = быстрее)
-
-**Токенизация:**
-- Используется Qwen3-0.6B tokenizer для обеих моделей
-- Параметры (max_length, context window) будут определены на следующем этапе
-- Поддержка до 32K tokens context
+Основные секции конфига:
+- `experiment`: имя прогона, путь сохранения, seed.
+- `model`: выбор семейства (`llama` или `llada`), размер/пресет, путь к токенизатору и dtype.
+- `data`: путь к токенизированному датасету (`load_from_disk`) или авто-подготовка из CodeParrot, `max_length`, `num_proc`.
+- `training`: батч/градиентные шаги, lr/weight_decay, fp16/bf16, чекпоинты/логирование.
+- `lora`: включить/отключить LoRA, задать r/alpha/dropout и целевые модули.
 
 
 ----
