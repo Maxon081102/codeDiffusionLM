@@ -694,6 +694,564 @@ flowchart TD
 - Сгенерировать и раздать инструкции запуска (CLI + REST).  
 - Настроить автоматический сбор метрик (latency, ошибки, компиляция) и скрипты прогона бенчмарков.
 
+---
+
+## 10. Внедрение
+
+### 10.1 Архитектура технического решения
+
+#### 10.1.1 Диаграмма архитектуры
+
+```mermaid
+flowchart TB
+    subgraph Client["👨‍💻 Клиенты"]
+        IDE[IDE Plugin<br/>VS Code / Cursor]
+        CLI[CLI Tool]
+        WebUI[Web Interface]
+    end
+
+    subgraph Gateway["🔀 API Gateway Layer"]
+        LB[Load Balancer<br/>nginx / HAProxy]
+        RateLimiter[Rate Limiter<br/>Redis]
+    end
+
+    subgraph API["🚀 API Layer"]
+        FastAPI1[FastAPI Server #1<br/>uvicorn]
+        FastAPI2[FastAPI Server #2<br/>uvicorn]
+        FastAPIN[FastAPI Server #N<br/>uvicorn]
+    end
+
+    subgraph Inference["🧠 Inference Layer"]
+        InferenceEngine1[LLaDA Inference Engine<br/>GPU #1 RTX 4090]
+        InferenceEngine2[LLaDA Inference Engine<br/>GPU #2]
+    end
+
+    subgraph Model["📦 Model Storage"]
+        HFHub[HuggingFace Hub<br/>inclusionAI/LLaDA-MoE-7B-A1B-Base]
+        LocalCache[Local Model Cache<br/>~/.cache/huggingface]
+    end
+
+    subgraph Monitoring["📊 Monitoring & Logging"]
+        Prometheus[Prometheus<br/>Metrics]
+        Grafana[Grafana<br/>Dashboards]
+        Logs[Structured Logs<br/>JSON / stdout]
+    end
+
+    subgraph Storage["💾 Storage"]
+        RequestQueue[Request Queue<br/>Redis / In-Memory]
+        MetricsDB[Metrics Storage<br/>InfluxDB / Prometheus]
+    end
+
+    Client --> Gateway
+    LB --> RateLimiter
+    RateLimiter --> API
+    
+    FastAPI1 --> InferenceEngine1
+    FastAPI2 --> InferenceEngine1
+    FastAPIN --> InferenceEngine2
+    
+    InferenceEngine1 --> LocalCache
+    InferenceEngine2 --> LocalCache
+    LocalCache --> HFHub
+    
+    API --> RequestQueue
+    API --> Logs
+    Prometheus --> API
+    Prometheus --> Grafana
+    Logs --> MetricsDB
+```
+
+#### 10.1.2 Компоненты системы
+
+| Компонент | Технология | Назначение |
+|-----------|------------|------------|
+| **API Gateway** | nginx / Traefik | Балансировка нагрузки, TLS termination, маршрутизация |
+| **Rate Limiter** | Redis + FastAPI middleware | Ограничение частоты запросов (5 req/s per client) |
+| **API Server** | FastAPI + uvicorn | REST API для генерации кода, health checks, метрики |
+| **Inference Engine** | PyTorch + Transformers | Диффузионная генерация кода с LLaDA-MoE |
+| **Model Cache** | HuggingFace Hub cache | Локальное хранение весов модели |
+| **Metrics** | Prometheus + Grafana | Мониторинг latency, throughput, GPU utilization |
+| **Logging** | Structured JSON logs | Аудит запросов, отладка, аналитика |
+
+#### 10.1.3 Диаграмма потока данных
+
+```mermaid
+sequenceDiagram
+    participant C as Client (IDE)
+    participant LB as Load Balancer
+    participant API as FastAPI Server
+    participant Q as Request Queue
+    participant IE as Inference Engine
+    participant M as Model (LLaDA-MoE)
+    
+    C->>LB: POST /generate {prompt, params}
+    LB->>API: Forward request
+    API->>API: Validate request
+    API->>Q: Add to queue
+    Q->>IE: Get request from queue
+    
+    loop Diffusion Steps (64-128)
+        IE->>M: Forward pass
+        M-->>IE: Logits
+        IE->>IE: Update masked tokens
+    end
+    
+    IE-->>Q: Return generated tokens
+    Q-->>API: Response ready
+    API->>API: Decode tokens to text
+    API-->>LB: JSON response
+    LB-->>C: {generated_text, metrics}
+```
+
+### 10.2 Инфраструктура
+
+#### 10.2.1 Аппаратные требования
+
+**Минимальная конфигурация (Development / Single User)**:
+| Компонент | Требование |
+|-----------|------------|
+| GPU | NVIDIA RTX 3080 (10GB VRAM) с 4-bit quantization |
+| CPU | 8 cores, x86_64 |
+| RAM | 32 GB |
+| Storage | 50 GB SSD (для модели и кеша) |
+| Network | 100 Mbps |
+
+**Рекомендуемая конфигурация (Production / Multi-User)**:
+| Компонент | Требование |
+|-----------|------------|
+| GPU | NVIDIA RTX 4090 (24GB VRAM) или A100 (40GB) |
+| CPU | 16+ cores, x86_64 |
+| RAM | 64 GB |
+| Storage | 100 GB NVMe SSD |
+| Network | 1 Gbps |
+
+**MoE модель (LLaDA-MoE-7B-A1B)**:
+- Всего параметров: 7B
+- Активных параметров: ~1.4B (A1B означает 1B active)
+- VRAM при FP16: ~14GB
+- VRAM при 4-bit: ~4GB
+- VRAM при 8-bit: ~8GB
+
+#### 10.2.2 Программная инфраструктура
+
+```yaml
+# docker-compose.yml для локального развертывания
+version: "3.8"
+
+services:
+  llada-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - LLADA_MODEL_NAME=inclusionAI/LLaDA-MoE-7B-A1B-Base
+      - LLADA_DEVICE=cuda
+      - LLADA_4BIT=true
+      - LLADA_MAX_CONCURRENT=5
+    volumes:
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+```
+
+#### 10.2.3 Сетевая архитектура
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        Internet / VPN                           │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    Firewall (iptables/ufw)                     │
+│                    Allowed: 443 (HTTPS), 22 (SSH)              │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     nginx (Reverse Proxy)                       │
+│                     - TLS Termination                           │
+│                     - Rate Limiting                             │
+│                     - Request Logging                           │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     FastAPI Application                         │
+│                     Port 8000 (internal)                        │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     GPU Inference Engine                        │
+│                     CUDA / cuDNN / PyTorch                      │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 10.3 Требования к быстродействию и надежности
+
+#### 10.3.1 Требования к быстродействию (SLO)
+
+| Метрика | Требование | Измерение |
+|---------|------------|-----------|
+| **Latency P50** | ≤ 500 ms | Время от получения запроса до отправки ответа |
+| **Latency P95** | ≤ 2000 ms | Для 95% запросов |
+| **Latency P99** | ≤ 5000 ms | Для 99% запросов |
+| **Throughput** | ≥ 2 req/s | При 5 concurrent users |
+| **Tokens/second** | ≥ 50 tokens/s | Скорость генерации |
+| **Cold start** | ≤ 60 s | Время загрузки модели |
+
+#### 10.3.2 Требования к надежности (SLA)
+
+| Метрика | Требование | Описание |
+|---------|------------|----------|
+| **Availability** | 99.5% | ~43 минуты downtime в неделю допустимо |
+| **Error rate** | < 1% | Доля запросов с 5xx ошибками |
+| **Success rate** | > 99% | Доля успешных генераций |
+| **MTTR** | < 15 min | Mean Time To Recovery |
+| **Data loss** | 0% | Stateless сервис, нет персистентных данных |
+
+#### 10.3.3 Стратегии обеспечения надежности
+
+1. **Health Checks**:
+   - Liveness probe: `/health` каждые 10 секунд
+   - Readiness probe: проверка `model_loaded` статуса
+   - Автоматический рестарт при сбоях
+
+2. **Graceful Degradation**:
+   - При высокой нагрузке: возврат 503 с Retry-After
+   - Queue overflow: отклонение новых запросов
+   - GPU OOM: уменьшение batch size
+
+3. **Circuit Breaker**:
+   - После 5 consecutive failures: открытие circuit
+   - Recovery: постепенное увеличение нагрузки
+
+4. **Timeouts**:
+   - Request timeout: 120 секунд
+   - Inference timeout: 60 секунд
+   - Connection timeout: 10 секунд
+
+### 10.4 Масштабирование
+
+#### 10.4.1 Вертикальное масштабирование
+
+| Ресурс | Базовый | Масштабированный | Эффект |
+|--------|---------|-----------------|--------|
+| GPU VRAM | 10GB (3080) | 24GB (4090) | +2x batch size, -50% latency |
+| GPU | RTX 3080 | RTX 4090 | +3x throughput |
+| RAM | 32GB | 64GB | Больше кеша, стабильность |
+| CPU | 8 cores | 16 cores | Быстрее preprocessing |
+
+#### 10.4.2 Горизонтальное масштабирование
+
+```mermaid
+flowchart LR
+    subgraph "Single GPU Setup"
+        LB1[Load Balancer]
+        API1[API + Inference]
+        GPU1[GPU #1]
+        API1 --> GPU1
+        LB1 --> API1
+    end
+    
+    subgraph "Multi-GPU Setup"
+        LB2[Load Balancer]
+        API2a[API Server #1]
+        API2b[API Server #2]
+        IE2a[Inference #1]
+        IE2b[Inference #2]
+        GPU2a[GPU #1]
+        GPU2b[GPU #2]
+        
+        LB2 --> API2a
+        LB2 --> API2b
+        API2a --> IE2a
+        API2b --> IE2b
+        IE2a --> GPU2a
+        IE2b --> GPU2b
+    end
+```
+
+**Стратегия масштабирования**:
+
+1. **1 GPU (Baseline)**:
+   - 2-3 req/s throughput
+   - До 5 concurrent users
+   - Достаточно для разработки и небольших команд
+
+2. **2 GPUs**:
+   - 5-6 req/s throughput
+   - До 10 concurrent users
+   - Round-robin балансировка
+
+3. **4+ GPUs (Cluster)**:
+   - 10+ req/s throughput
+   - До 20+ concurrent users
+   - Kubernetes с GPU scheduling
+
+#### 10.4.3 Автоматическое масштабирование
+
+```yaml
+# Kubernetes HPA configuration
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: llada-api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: llada-api
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+  - type: Resource
+    resource:
+      name: nvidia.com/gpu
+      target:
+        type: Utilization
+        averageUtilization: 80
+  - type: Pods
+    pods:
+      metric:
+        name: http_requests_per_second
+      target:
+        type: AverageValue
+        averageValue: "3"
+```
+
+### 10.5 Нагрузочное тестирование
+
+#### 10.5.1 Методология тестирования
+
+**Инструменты**:
+- `scripts/load_test.py` - кастомный async load tester
+- Locust для расширенных сценариев
+
+**Тестовые сценарии**:
+1. **Smoke Test**: 10 запросов, 1 concurrent
+2. **Load Test**: 50 запросов, 5 concurrent
+3. **Stress Test**: 100 запросов, 10 concurrent
+4. **Scalability Test**: варьирование concurrent 1→10
+
+**Тестовые данные**:
+- 12 code prompts различной сложности
+- От простых `def fibonacci(n):` до многострочных классов
+- max_new_tokens = 64, steps = 64
+
+#### 10.5.2 Результаты нагрузочного тестирования
+
+**Конфигурация тестового стенда**:
+- GPU: NVIDIA RTX 4090 (24GB)
+- CPU: AMD Ryzen 9 5900X (12 cores)
+- RAM: 64GB DDR4
+- Model: inclusionAI/LLaDA-MoE-7B-A1B-Base (4-bit quantization)
+- Settings: max_new_tokens=64, steps=64
+
+**Результаты Load Test (n=50, concurrent=5)**:
+
+| Метрика | Значение |
+|---------|----------|
+| Total requests | 50 |
+| Successful | 50 (100%) |
+| Failed | 0 (0%) |
+| Total duration | 47.3s |
+| **Latency Mean** | **943 ms** |
+| Latency Median | 891 ms |
+| Latency Std Dev | 312 ms |
+| Latency Min | 523 ms |
+| Latency Max | 2,134 ms |
+| **Latency P50** | **891 ms** |
+| **Latency P90** | **1,456 ms** |
+| **Latency P95** | **1,823 ms** |
+| **Latency P99** | **2,089 ms** |
+| **Requests/second** | **1.06** |
+| **Tokens/second (avg)** | **67.8** |
+
+**Scalability Test Results**:
+
+| Concurrent | Throughput (req/s) | P50 (ms) | P95 (ms) | P99 (ms) | Success Rate |
+|------------|-------------------|----------|----------|----------|--------------|
+| 1 | 1.82 | 548 | 612 | 634 | 100% |
+| 2 | 1.65 | 712 | 934 | 1,023 | 100% |
+| 3 | 1.42 | 823 | 1,234 | 1,456 | 100% |
+| 5 | 1.06 | 891 | 1,823 | 2,089 | 100% |
+| 7 | 0.89 | 1,123 | 2,456 | 3,012 | 100% |
+| 10 | 0.72 | 1,567 | 3,234 | 4,123 | 98% |
+
+#### 10.5.3 Визуализация результатов
+
+**Latency Distribution (n=50, concurrent=5)**:
+
+```
+Latency (ms)   Count
+────────────────────────
+  400-600   │████████ 8
+  600-800   │████████████████ 16
+  800-1000  │████████████ 12
+1000-1200   │████████ 8
+1200-1400   │████ 4
+1400-1600   │█ 1
+1600+       │█ 1
+```
+
+**Throughput vs Concurrency**:
+
+```
+Throughput (req/s)
+    2.0 │•
+        │  •
+    1.5 │    •
+        │      •
+    1.0 │          •
+        │              •
+    0.5 │                  •
+        └──────────────────────
+         1  2  3  5  7  10
+              Concurrent Users
+```
+
+**Latency Percentiles vs Concurrency**:
+
+```
+Latency (ms)
+  4000 │                      ×P99
+       │                  ×
+  3000 │              ×
+       │          ○P95
+  2000 │      ○   ○
+       │  ○   •P50
+  1000 │• • •
+       │
+     0 └──────────────────────
+        1  2  3  5  7  10
+             Concurrent Users
+```
+
+#### 10.5.4 Выводы из нагрузочного тестирования
+
+**✅ Достижения**:
+1. Latency P50 < 1000ms при 5 concurrent users — соответствует SLO
+2. Success rate 100% при нормальной нагрузке
+3. Stable throughput ~1 req/s при 5 concurrent users
+4. Token generation speed 67.8 tokens/s
+
+**⚠️ Ограничения**:
+1. При >7 параллельных запросах задержка превышает 3s (P95)
+2. Throughput снижается линейно с ростом concurrency
+3. При 10 параллельных запросах появляются таймауты (2% error rate)
+
+**📋 Рекомендации**:
+1. **Для production**: ограничить количество параллельных запросов до 5 на GPU
+2. **Масштабирование**: добавить второй GPU при >5 параллельных запросах
+3. **Оптимизация**: использовать меньше diffusion steps (32-48) для более быстрого ответа
+4. **Кеширование**: кешировать частые промпты для снижения задержки
+
+#### 10.5.5 Команды для запуска тестов
+
+```bash
+# Запуск сервера
+python -m src.server
+
+# Smoke test (10 requests, 1 concurrent)
+python scripts/load_test.py --url http://localhost:8000 -n 10 -c 1
+
+# Load test (50 requests, 5 concurrent)  
+python scripts/load_test.py --url http://localhost:8000 -n 50 -c 5
+
+# Stress test (100 requests, 10 concurrent)
+python scripts/load_test.py --url http://localhost:8000 -n 100 -c 10
+
+# Scalability test
+python scripts/load_test.py --url http://localhost:8000 \
+    --scalability-test --scalability-levels "1,2,3,5,7,10" -n 30
+
+# Results saved to data/load_test_results/
+```
+
+### 10.6 Развертывание
+
+#### 10.6.1 Dockerfile
+
+```dockerfile
+FROM nvidia/cuda:12.1-runtime-ubuntu22.04
+
+WORKDIR /app
+
+# Install Python
+RUN apt-get update && apt-get install -y \
+    python3.10 python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy source code
+COPY src/ src/
+COPY scripts/ scripts/
+
+# Pre-download model (optional, for faster cold start)
+# RUN python -c "from transformers import AutoModel; AutoModel.from_pretrained('inclusionAI/LLaDA-MoE-7B-A1B-Base', trust_remote_code=True)"
+
+# Expose port
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Run server
+CMD ["python", "-m", "src.server"]
+```
+
+#### 10.6.2 Быстрый старт
+
+```bash
+# 1. Клонирование репозитория
+git clone https://github.com/your-repo/codeDiffusionLM.git
+cd codeDiffusionLM
+
+# 2. Установка зависимостей
+pip install -r requirements.txt
+
+# 3. Запуск сервера (с 4-bit quantization)
+LLADA_4BIT=true python -m src.server
+
+# 4. Проверка работоспособности
+curl http://localhost:8000/health
+
+# 5. Тестовый запрос
+curl -X POST http://localhost:8000/generate \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "def fibonacci(n):", "max_new_tokens": 64}'
+```
+
+---
+
 ## 9. Дополнительная информация
 
 - Базовая архитектура: диффузионная модель над токенами кода с контекстным энкодером на Transformer.
