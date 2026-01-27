@@ -3,6 +3,8 @@ torch>=2.0.0
 transformers>=4.30.0
 datasets>=2.12.0
 diffusers>=0.18.0
+accelerate>=0.26.0
+pyyaml>=6.0.1
 
 # Data processing
 pandas>=2.0.0
@@ -28,4 +30,11 @@ pytest>=7.3.0
 black>=23.3.0
 ruff>=0.0.270
 mypy>=1.3.0
+
+# Quantization (for inference optimization)
+bitsandbytes>=0.41.0
+
+# Load testing
+aiohttp>=3.8.0
+locust>=2.15.0
 

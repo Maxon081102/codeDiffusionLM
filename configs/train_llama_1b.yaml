@@ -1,0 +1,40 @@
+experiment:
+  name: llama-1b-codeparrot
+  output_dir: outputs/llama_1b
+  seed: 42
+
+model:
+  family: llama          # pretrained Meta LLaMA
+  size: 1b
+  pretrained: meta-llama/Llama-3.2-1B
+  tokenizer: meta-llama/Llama-3.2-1B
+  dtype: float16
+  gradient_checkpointing: true
+
+data:
+  dataset_path: ./data/processed/codeparrot_tokenized
+  cache_dir: ./data/cache
+  max_length: 2048
+  streaming: false
+  train_samples: 20000
+  val_samples: 2000
+  num_proc: 4
+
+training:
+  per_device_train_batch_size: 2
+  per_device_eval_batch_size: 2
+  gradient_accumulation_steps: 4
+  num_train_epochs: 1
+  max_steps: null
+  learning_rate: 0.0002
+  weight_decay: 0.1
+  warmup_steps: 200
+  logging_steps: 20
+  eval_steps: 200
+  save_steps: 200
+  save_total_limit: 2
+  fp16: true
+  bf16: false
+  gradient_checkpointing: true
+  ddp_find_unused_parameters: false
+

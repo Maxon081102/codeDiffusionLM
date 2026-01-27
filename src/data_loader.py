@@ -170,7 +170,9 @@ class CodeParrotDataLoader:
         num_train_samples: Optional[int] = None,
         num_val_samples: Optional[int] = None,
         save_path: Optional[str] = None,
-        streaming: bool = True
+        streaming: bool = True,
+        max_length: Optional[int] = None,
+        num_proc: int = 4,
     ) -> DatasetDict:
         print("="*80)
         print("ЗАГРУЗКА TRAIN ДАТАСЕТА")
@@ -209,7 +211,11 @@ class CodeParrotDataLoader:
         print("\n" + "="*80)
         print("ТОКЕНИЗАЦИЯ")
         print("="*80)
-        tokenized_dataset = self.tokenize_dataset(dataset_dict)
+        tokenized_dataset = self.tokenize_dataset(
+            dataset_dict=dataset_dict,
+            max_length=max_length,
+            num_proc=num_proc,
+        )
         
         if save_path:
             print(f"\nСохранение датасета в {save_path}...")
